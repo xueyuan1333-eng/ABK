@@ -16,6 +16,7 @@ on:
           - sm8750
           - sm8735
           - mt6991
+          - mt6878
           - sm8650
           - mt6989
           - sm8635
@@ -43,6 +44,7 @@ on:
           - oneplus_pad_3_b
           - oneplus_ace5_ultra_b
           - oneplus_turbo_6
+          - oneplus_turbo_6x
           - oneplus_12_b
           - oneplus_ace3_pro_b
           - oneplus_ace5_b
@@ -153,7 +155,7 @@ jobs:
       kernel_version: ${{ inputs.kernel_version }}
       ksu_variant: ${{ inputs.ksu_variant }}
       nyasu_modules: ${{ inputs.nyasu_modules }}
-      enable_susfs: false
+      enable_susfs: ${{ inputs.enable_susfs }}
       use_kpm: false
       use_lz4kd: ${{ inputs.use_lz4kd }}
       use_bbg: ${{ inputs.use_bbg }}

@@ -124,6 +124,7 @@ jobs:
             oneplus_pad_3_b) device_name="OnePlus Pad 3"; system_version="ColorOS/OxygenOS 16" ;;
             oneplus_ace5_ultra_b) device_name="OnePlus Ace5 Ultra"; system_version="ColorOS/OxygenOS 16" ;;
             oneplus_turbo_6) device_name="OnePlus Turbo 6"; system_version="ColorOS/OxygenOS 16" ;;
+            oneplus_turbo_6x) device_name="OnePlus Turbo 6X"; system_version="ColorOS/OxygenOS 16" ;;
             oneplus_12_b) device_name="OnePlus 12"; system_version="ColorOS/OxygenOS 16" ;;
             oneplus_ace3_pro_b) device_name="OnePlus Ace3 Pro"; system_version="ColorOS/OxygenOS 16" ;;
             oneplus_ace5_b) device_name="OnePlus Ace5"; system_version="ColorOS/OxygenOS 16" ;;
@@ -317,7 +318,12 @@ jobs:
           rm -rf oneplus_workspace
           mkdir -p oneplus_workspace/kernel_workspace
           cd oneplus_workspace/kernel_workspace
-          repo init -u https://github.com/Xiaomichael/kernel_manifest.git \
+          MANIFEST_REPO_URL="https://github.com/Xiaomichael/kernel_manifest.git"
+          if [ "$CPU" = "mt6878" ]; then
+            # mt6878 (Turbo 6X) manifest lives on this fork's kernel_manifest copy
+            MANIFEST_REPO_URL="https://github.com/${{ github.repository_owner }}/kernel_manifest.git"
+          fi
+          repo init -u "$MANIFEST_REPO_URL" \
             -b "refs/heads/oneplus/${CPU}" \
             -m "${DEVICE_MANIFEST}.xml" \
             --depth=1
@@ -382,6 +388,13 @@ jobs:
           COMMON_ROOT="$WORKSPACE/kernel_workspace/kernel_platform/common"
           DEFCONFIG_PATH="$COMMON_ROOT/arch/arm64/configs/gki_defconfig"
           test -f "$DEFCONFIG_PATH"
+          if [ "$CPU" = "mt6878" ]; then
+            # mt6878: 分支 gki_defconfig 是纯 AOSP 通用配置，直接编译无法驱动 oplus MTK 平台。
+            # 用 Turbo 6X 出厂内核 /proc/config.gz（9118 行，含全部 MTK/oplus 选项）覆写。
+            curl -fsSL "https://raw.githubusercontent.com/${{ github.repository_owner }}/kernel_manifest/oneplus/mt6878/configs/oneplus_turbo_6x_defconfig" -o "$DEFCONFIG_PATH"
+            grep -q '^CONFIG_ARCH_MEDIATEK=y' "$DEFCONFIG_PATH" || { echo "::error::mt6878 出厂配置下载失败"; exit 1; }
+            wc -l "$DEFCONFIG_PATH"
+          fi
           if [ "$KSU_VARIANT" != "None" ]; then
             echo "CONFIG_KSU=y" >> "$DEFCONFIG_PATH"
           fi
