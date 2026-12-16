@@ -160,8 +160,15 @@ jobs:
               sed 's#ColorOS/OxygenOS #COS-OOS#g; s#/#-#g; s# · #_#g; s# #_#g; s#[^A-Za-z0-9._-]#_#g'
           )"
 
+          abk_use_oplus_zram="true"
+          if [ "$DEVICE_MANIFEST" = "oneplus_turbo_6" ]; then
+            # sm8735 Turbo 6 内核树缺 fs/f2fs/lz4armv8，oplus_zram 的 lz4 补丁必然失败，
+            # 关闭该特性（与 root 方案无关，内核保持原厂 zram/f2fs 实现）。
+            abk_use_oplus_zram="false"
+            echo "::notice::oneplus_turbo_6 (sm8735): fs/f2fs/lz4armv8 缺失，已关闭 ABK_FEATURE_USE_OPLUS_ZRAM。"
+          fi
           {
-            echo "ABK_FEATURE_USE_OPLUS_ZRAM=true"
+            echo "ABK_FEATURE_USE_OPLUS_ZRAM=$abk_use_oplus_zram"
             echo "ABK_FEATURE_USE_OPLUS_LZ4KD=$effective_lz4kd"
             echo "ABK_FEATURE_USE_OPLUS_PROXY=$effective_proxy"
             echo "ABK_FEATURE_USE_OPLUS_BBR=$USE_BBR"
