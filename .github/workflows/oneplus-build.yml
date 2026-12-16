@@ -695,11 +695,11 @@ jobs:
             xxd -i res/kpimg.enc > include/kpimg_enc.h
             xxd -i res/kptools-linux > include/kptools_linux.h
             printf 'static const unsigned char res_kptools_android[] = { 0 };\nstatic const unsigned int res_kptools_android_len = 1;\n' > include/kptools_android.h
-            mkdir -p build-linux/res
-            cp res/kpimg.enc build-linux/res/kpimg.enc
-            cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release
-            cmake --build build-linux -j"$(nproc)"
-            mv build-linux/patch patch_linux
+            # 不走 cmake：它的自定义命令用绝对路径喂 xxd -i，重生成头文件时符号名
+            # 变成 __home_runner_..._kpimg_enc 并覆盖手工正确头 → res_kpimg_enc 未声明。
+            # 手工头（相对路径，符号正确）已就位，直接单文件编译 main.cpp。
+            # （Linux glibc unistd.h 自带 environ/fexecve 声明，无 macOS 编译差异）
+            g++ -std=c++17 -O2 main.cpp -o patch_linux
             chmod +x patch_linux
             cp "$WORKSPACE/AnyKernel3/Image" ./Image
             ./patch_linux
