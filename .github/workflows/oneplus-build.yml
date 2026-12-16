@@ -408,6 +408,12 @@ jobs:
             # 用 Turbo 6X 出厂内核 /proc/config.gz（9118 行，含全部 MTK/oplus 选项）覆写。
             curl -fsSL "https://raw.githubusercontent.com/${{ github.repository_owner }}/kernel_manifest/oneplus/mt6878/configs/oneplus_turbo_6x_defconfig" -o "$DEFCONFIG_PATH"
             grep -q '^CONFIG_ARCH_MEDIATEK=y' "$DEFCONFIG_PATH" || { echo "::error::mt6878 出厂配置下载失败"; exit 1; }
+            # 出厂配置 7225 行 CONFIG_MODULE_SIG_KEY="$(DEVICE_MODULES_REL_DIR)/certs/mtk_signing_key.pem"
+            # 里的 make 变量在 kbuild 中未定义，展开为不存在的 /certs/mtk_signing_key.pem，
+            # 导致 certs 编译 "No rule to make target"。出厂配置 MODULE_SIG_FORCE/PROTECT/ALL
+            # 均未开启，按 GKI 惯例置空签名密钥（vendor 模块不受签名强制约束）。
+            sed -i 's#^CONFIG_MODULE_SIG_KEY=.*#CONFIG_MODULE_SIG_KEY=""#' "$DEFCONFIG_PATH"
+            grep -q '^CONFIG_MODULE_SIG_KEY=""' "$DEFCONFIG_PATH" || echo 'CONFIG_MODULE_SIG_KEY=""' >> "$DEFCONFIG_PATH"
             wc -l "$DEFCONFIG_PATH"
           fi
           if [ "$KSU_VARIANT" != "None" ]; then
