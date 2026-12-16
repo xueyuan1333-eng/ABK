@@ -414,6 +414,15 @@ jobs:
             # 均未开启，按 GKI 惯例置空签名密钥（vendor 模块不受签名强制约束）。
             sed -i 's#^CONFIG_MODULE_SIG_KEY=.*#CONFIG_MODULE_SIG_KEY=""#' "$DEFCONFIG_PATH"
             grep -q '^CONFIG_MODULE_SIG_KEY=""' "$DEFCONFIG_PATH" || echo 'CONFIG_MODULE_SIG_KEY=""' >> "$DEFCONFIG_PATH"
+            # ABK 的 BBG(baseband-guard) 在 oneplus 下默认启用（use_bbg 默认 true），其 Kconfig
+            # 默认 CONFIG_BBG=y，构建时 security/baseband-guard/Makefile 校验 CONFIG_LSM 必须含
+            # baseband_guard，否则 Makefile:70 直接 abort。bbg.sh 打进 Kconfig 的 LSM 默认值会被
+            # 本步 curl 的出厂显式 CONFIG_LSM 覆盖，这里按 bbg.sh 的顺序补回（插在 selinux 之后）。
+            if ! grep -q 'baseband_guard' "$DEFCONFIG_PATH"; then
+              sed -i 's/^CONFIG_LSM="\(.*\)selinux\(.*\)"$/CONFIG_LSM="\1selinux,baseband_guard\2"/' "$DEFCONFIG_PATH"
+            fi
+            grep -q 'baseband_guard' "$DEFCONFIG_PATH" || { echo "::error::CONFIG_LSM 注入 baseband_guard 失败"; exit 1; }
+            grep -q '^CONFIG_BBG=y' "$DEFCONFIG_PATH" || echo 'CONFIG_BBG=y' >> "$DEFCONFIG_PATH"
             wc -l "$DEFCONFIG_PATH"
           fi
           if [ "$KSU_VARIANT" != "None" ]; then
