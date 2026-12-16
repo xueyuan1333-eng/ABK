@@ -1,6 +1,22 @@
 name: KPM QEMU boot debug
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      p1_kpm_run_id:
+        description: "p1 (sm8735) KPM build run id"
+        required: true
+        type: string
+        default: "49853769575"
+      p1_baseline_run_id:
+        description: "p1 (sm8735) SUSFS baseline build run id"
+        required: true
+        type: string
+        default: "49846421547"
+      p2_kpm_run_id:
+        description: "p2 (mt6878) KPM build run id"
+        required: true
+        type: string
+        default: "49850753010"
 
 permissions:
   actions: read
@@ -15,13 +31,13 @@ jobs:
       matrix:
         include:
           - name: p1-kpm-sm8735
-            run-id: 49853769575
+            run-id: ${{ inputs.p1_kpm_run_id }}
             artifact: OnePlus_Turbo_6_COS-OOS16_android15-6.6_sm8735_SukiSU_base_raw-image-debug
           - name: p1-susfs-baseline
-            run-id: 49846421547
+            run-id: ${{ inputs.p1_baseline_run_id }}
             artifact: OnePlus_Turbo_6_COS-OOS16_android15-6.6_sm8735_SukiSU_base_raw-image-debug
           - name: p2-kpm-mt6878
-            run-id: 49850753010
+            run-id: ${{ inputs.p2_kpm_run_id }}
             artifact: OnePlus_Turbo_6X_COS-OOS16_android14-6.1_mt6878_SukiSU_base_raw-image-debug
     steps:
       - name: Download Image artifact
