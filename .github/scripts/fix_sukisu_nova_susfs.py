@@ -588,7 +588,7 @@ def patch_selinux(ksu: Path) -> None:
 /*
  * ABK: SUSFS v2.4.0 SID helpers.  The upstream kernel patch and the SUSFS
  * compat handlers in feature/susfs_compat.c use cached SIDs for fast checks
- * from fs/* and security/selinux/*.
+ * from VFS and SELinux code paths.
  */
 #define ABK_SUSFS_INIT_DOMAIN "u:r:init:s0"
 #define ABK_SUSFS_ZYGOTE_DOMAIN "u:r:zygote:s0"
