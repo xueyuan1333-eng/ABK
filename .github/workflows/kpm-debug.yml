@@ -1,6 +1,22 @@
 name: KPM QEMU boot debug
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      p1_kpm_run_id:
+        description: "p1 (sm8735) KPM build run id"
+        required: true
+        type: string
+        default: "49891131974"
+      p1_baseline_run_id:
+        description: "p1 (sm8735) SUSFS baseline build run id"
+        required: true
+        type: string
+        default: "49846421547"
+      p2_kpm_run_id:
+        description: "p2 (mt6878) KPM build run id"
+        required: true
+        type: string
+        default: "49891141192"
 
 permissions:
   actions: read
@@ -15,13 +31,13 @@ jobs:
       matrix:
         include:
           - name: p1-kpm-sm8735
-            run-id: 49853769575
+            run-id: ${{ inputs.p1_kpm_run_id }}
             artifact: OnePlus_Turbo_6_COS-OOS16_android15-6.6_sm8735_SukiSU_base_raw-image-debug
           - name: p1-susfs-baseline
-            run-id: 49846421547
+            run-id: ${{ inputs.p1_baseline_run_id }}
             artifact: OnePlus_Turbo_6_COS-OOS16_android15-6.6_sm8735_SukiSU_base_raw-image-debug
           - name: p2-kpm-mt6878
-            run-id: 49850753010
+            run-id: ${{ inputs.p2_kpm_run_id }}
             artifact: OnePlus_Turbo_6X_COS-OOS16_android14-6.1_mt6878_SukiSU_base_raw-image-debug
     steps:
       - name: Download Image artifact
@@ -61,3 +77,26 @@ jobs:
           name: console-${{ matrix.name }}
           path: img/console.txt
           if-no-files-found: warn
+
+      - name: Verify boot result
+        run: |
+          set -e
+          console=img/console.txt
+          if grep -q "Unable to handle kernel" "$console"; then
+            echo "::error::kernel fault during boot"
+            grep -n -A25 "Unable to handle kernel" "$console" | head -80
+            exit 1
+          fi
+          if ! grep -q "VFS: Unable to mount root fs" "$console"; then
+            echo "::error::expected no-rootfs VFS panic was not reached"
+            tail -80 "$console"
+            exit 1
+          fi
+          if [ "${{ matrix.name }}" != "p1-susfs-baseline" ]; then
+            if ! grep -q "KP KernelPatch Version" "$console"; then
+              echo "::error::KernelPatch banner missing from KPM boot"
+              tail -80 "$console"
+              exit 1
+            fi
+          fi
+          echo "boot verification passed"
