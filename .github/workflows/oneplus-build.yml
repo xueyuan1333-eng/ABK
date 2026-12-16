@@ -110,7 +110,11 @@ jobs:
           effective_proxy="$USE_PROXY_OPTIMIZATION"
           if [[ "$CPU" == mt* ]]; then
             effective_proxy="false"
-            effective_kpm="false"
+            # mt6878 (Turbo 6X) 的 pinned SukiSU-Nova 驱动已带 ABI=2 truncate 桥，
+            # 允许 use_kpm=true 走完整 KPM 构建/嵌入链路；其余 MTK 分支仍强制关闭。
+            if [ "$CPU" != "mt6878" ] || [ "$KSU_VARIANT" != "SukiSU" ]; then
+              effective_kpm="false"
+            fi
           fi
           case "$DEVICE_MANIFEST" in
             oneplus_15) device_name="OnePlus 15"; system_version="ColorOS/OxygenOS 16" ;;
@@ -230,7 +234,9 @@ jobs:
             echo "::warning::MTK 分支已强制关闭代理相关网络优化。"
           fi
           if [[ "$CPU" == mt* && "$USE_KPM" = "true" ]]; then
-            echo "::warning::MTK 分支已强制关闭 KPM，与 App 的机型支持范围保持一致。"
+            if [ "$CPU" != "mt6878" ] || [ "$KSU_VARIANT" != "SukiSU" ]; then
+              echo "::warning::MTK 分支除 mt6878 SukiSU 外已强制关闭 KPM，与 App 的机型支持范围保持一致。"
+            fi
           fi
           if [ "$USE_KPM" = "true" ] && [ "$KSU_VARIANT" != "SukiSU" ] && [ "$KSU_VARIANT" != "BakaSU" ]; then
             echo "::error::Official / None 变体不支持 KPM，请关闭 KPM 后重试。"
@@ -682,7 +688,8 @@ jobs:
           if [ "$EFFECTIVE_KPM" = "true" ]; then
             grep '^CONFIG_KPM' "$COMMON_ROOT/out/.config" || true
             grep -q '^CONFIG_KPM=y' "$COMMON_ROOT/out/.config" || { echo "::error::CONFIG_KPM 未生效（.config 中缺失或未设 y）"; exit 1; }
-            echo "::notice::CONFIG_KPM=y 已生效，KPM 探测路径参与编译"
+            grep -q '^CONFIG_KALLSYMS_ALL=y' "$COMMON_ROOT/out/.config" || { echo "::error::CONFIG_KALLSYMS_ALL 未生效（KP 运行时解析依赖全量符号表）"; exit 1; }
+            echo "::notice::CONFIG_KPM=y / CONFIG_KALLSYMS_ALL=y 已生效，KPM 探测路径参与编译"
           fi
           # 编译期验证：SUSFS 内核集成必须真正进入最终 .config（与 CONFIG_KPM 验证同款）。
           if [ "$EFFECTIVE_ENABLE_SUSFS" = "true" ]; then
@@ -721,32 +728,66 @@ jobs:
             # 必须用 SukiSU-Nova fork main 的 payload（truncate 桥 + ABI=2），从源码编译 patch_linux。
             sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu xxd
             git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git kpm_src
+            KPM_COMMIT="$(git -C kpm_src rev-parse HEAD)"
+            echo "KernelPatch 源码: SukiSU-Nova/SukiSU_KernelPatch_patch@$KPM_COMMIT"
+
+            # 编译期协议对齐断言：驱动桥与 KernelPatch payload 必须同为 ABI=2 / 同一组魔数，
+            # 否则直接失败，避免产物出现“驱动在、kpimg 壳”的空载荷内核。
+            KSU_BRIDGE="$WORKSPACE/kernel_workspace/kernel_platform/KernelSU/kernel/extension/kpm/bridge.h"
+            test -f "$KSU_BRIDGE" || { echo "::error::未找到 Nova KPM 驱动桥定义: $KSU_BRIDGE"; exit 1; }
+            grep -q '^#define SUKISU_KPM_ABI_VERSION 2$' "$KSU_BRIDGE" || { echo "::error::Nova 驱动 KPM bridge ABI 不是 2"; exit 1; }
+            grep -q '^#define SUKISU_KPM_SUPERCALL_MAGIC 0x53554b504d000002UL' "$KSU_BRIDGE" || { echo "::error::Nova 驱动 KPM bridge magic 不匹配"; exit 1; }
+            grep -q '^#define SUKISU_KPM_ABI_VERSION 2$' kpm_src/kernel/patch/sukisu/supercall.h || { echo "::error::KernelPatch payload ABI 不是 2"; exit 1; }
+            grep -q '^#define SUKISU_KPM_SUPERCALL_MAGIC 0x53554b504d000002UL' kpm_src/kernel/patch/sukisu/supercall.h || { echo "::error::KernelPatch payload magic 不匹配"; exit 1; }
+            grep -q 'sukisu_kpm_supercall_install' kpm_src/kernel/patch/patch.c || { echo "::error::KernelPatch payload 未安装 SukiSU KPM 桥"; exit 1; }
+
             # kpimg bug: kernel/patch/common/syscall.c 硬编码 has_syscall_wrapper=0（原版由 supercall_install() 赋值，fork 里被注释掉）→ truncate 桥不挂 → KPM supported=0。置 1 启用 syscall wrapper 路径（arm64 需要）
             sed -i 's/^int has_syscall_wrapper = 0;/int has_syscall_wrapper = 1;/' kpm_src/kernel/patch/common/syscall.c
-            # Ubuntu 交叉 gcc 默认 -fstack-protector-strong，kpimg freestanding 无 __stack_chk_guard → 补 -fno-stack-protector
-            sed -i 's/^CFLAGS += -Wall -fno-builtin -std=gnu11 -nostdinc -mgeneral-regs-only -ffixed-x18$/& -fno-stack-protector -fno-pie -fno-pic/' kpm_src/kernel/Makefile  # Ubuntu gcc 默认 PIE → kpimg 静态链接报 Unexpected GOT/PLT；-fno-stack-protector 同理（freestanding 无 __stack_chk_guard）
+            grep -q 'has_syscall_wrapper = 1;' kpm_src/kernel/patch/common/syscall.c || { echo "::error::kpimg syscall wrapper 修复未生效"; exit 1; }
+            # Ubuntu 交叉 gcc 默认 -fstack-protector-strong / PIE，kpimg freestanding 无 __stack_chk_guard 且静态链接会报 Unexpected GOT/PLT。
+            # 直接在 Makefile 末尾追加，不依赖上游原始 CFLAGS 行格式。
+            printf '\nCFLAGS += -fno-stack-protector -fno-pie -fno-pic\n' >> kpm_src/kernel/Makefile
             cd kpm_src
             make -C kernel clean || true
             make -C kernel TARGET_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
+            test -s kernel/kpimg || { echo "::error::kpimg 编译产物缺失或为空"; exit 1; }
+            [ "$(head -c 6 kernel/kpimg)" = "KP1158" ] || { echo "::error::kpimg 缺少 KP1158 头部魔数"; exit 1; }
             cmake -S tools -B tools/build -DCMAKE_BUILD_TYPE=Release
             cmake --build tools/build -j"$(nproc)"
+            test -x tools/build/kptools || { echo "::error::kptools 编译产物缺失"; exit 1; }
             cp kernel/kpimg patch/res/kpimg
             cp tools/build/kptools patch/res/kptools-linux
             cd patch
             g++ -o encrypt encrypt.cpp -O3 -std=c++17
             ./encrypt res/kpimg res/kpimg.enc
+            test -s res/kpimg.enc || { echo "::error::kpimg.enc 为空"; exit 1; }
             xxd -i res/kpimg.enc > include/kpimg_enc.h
             xxd -i res/kptools-linux > include/kptools_linux.h
+            # 主机侧 patch_linux 只使用 linux 资源；kptools_android 仅 Android patch_android 使用，保留占位声明即可。
             printf 'static const unsigned char res_kptools_android[] = { 0 };\nstatic const unsigned int res_kptools_android_len = 1;\n' > include/kptools_android.h
             # 不走 cmake：它的自定义命令用绝对路径喂 xxd -i，重生成头文件时符号名
             # 变成 __home_runner_..._kpimg_enc 并覆盖手工正确头 → res_kpimg_enc 未声明。
             # 手工头（相对路径，符号正确）已就位，直接单文件编译 main.cpp。
             # （Linux glibc unistd.h 自带 environ/fexecve 声明，无 macOS 编译差异）
+            grep -qF 'res_kpimg_enc[]' include/kpimg_enc.h || { echo "::error::kpimg_enc.h 未生成 res_kpimg_enc 数组"; exit 1; }
+            grep -qF 'res_kptools_linux[]' include/kptools_linux.h || { echo "::error::kptools_linux.h 未生成 res_kptools_linux 数组"; exit 1; }
+            kpimg_len="$(sed -n 's/^unsigned int res_kpimg_enc_len = \([0-9][0-9]*\);$/\1/p' include/kpimg_enc.h)"
+            [ -n "$kpimg_len" ] && [ "$kpimg_len" -gt 1024 ] || { echo "::error::kpimg_enc 资源长度异常（空资源占位？）: ${kpimg_len:-<missing>}"; exit 1; }
+            echo "kpimg_enc 资源长度: $kpimg_len 字节"
             g++ -std=c++17 -O2 main.cpp -o patch_linux
             chmod +x patch_linux
             cp "$WORKSPACE/AnyKernel3/Image" ./Image
+            rm -f oImage
             ./patch_linux
+            test -s oImage || { echo "::error::patch_linux 未生成 oImage（kptools 执行失败？）"; exit 1; }
+            [ "$(wc -c < oImage)" -gt "$(wc -c < Image)" ] || { echo "::error::oImage 未增长，KP 载荷可能未嵌入"; exit 1; }
+            # patch_linux 不转发子进程退出码，这里用 kptools 直接校验补丁标记与 KP 版本。
+            ../tools/build/kptools -l -i oImage | tee /tmp/kpimg-verify.txt
+            grep -q '^patched=true$' /tmp/kpimg-verify.txt || { echo "::error::oImage 校验失败：缺少 KernelPatch patched=true 标记"; exit 1; }
+            grep -q '^version=0x' /tmp/kpimg-verify.txt || { echo "::error::oImage 校验失败：未找到 KP payload 版本"; exit 1; }
             mv oImage "$WORKSPACE/AnyKernel3/Image"
+            # 同步更新 raw Image 产物，避免 debug Image 仍是未插桩的裸内核。
+            cp "$WORKSPACE/AnyKernel3/Image" "$WORKSPACE/Image"
             cd "$WORKSPACE"
             rm -rf kpm_src
           fi
