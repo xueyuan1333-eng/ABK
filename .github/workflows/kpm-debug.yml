@@ -1,0 +1,63 @@
+name: KPM QEMU boot debug
+on:
+  workflow_dispatch: {}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: p1-kpm-sm8735
+            run-id: 49853769575
+            artifact: OnePlus_Turbo_6_COS-OOS16_android15-6.6_sm8735_SukiSU_base_raw-image-debug
+          - name: p1-susfs-baseline
+            run-id: 49846421547
+            artifact: OnePlus_Turbo_6_COS-OOS16_android15-6.6_sm8735_SukiSU_base_raw-image-debug
+          - name: p2-kpm-mt6878
+            run-id: 49850753010
+            artifact: OnePlus_Turbo_6X_COS-OOS16_android14-6.1_mt6878_SukiSU_base_raw-image-debug
+    steps:
+      - name: Download Image artifact
+        uses: actions/download-artifact@v6
+        with:
+          name: ${{ matrix.artifact }}
+          path: img
+          run-id: ${{ matrix.run-id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-arm
+
+      - name: Boot Image in QEMU (180s cap)
+        continue-on-error: true
+        run: |
+          cd img
+          set +e
+          timeout 180 qemu-system-aarch64 \
+            -M virt -cpu max -m 3G -smp 2 \
+            -nographic -no-reboot \
+            -kernel Image \
+            -append "console=ttyAMA0 earlycon=pl011,0x9000000 ignore_loglevel" \
+            > console.txt 2>&1
+          ec=$?
+          echo "qemu exit=$ec" >> console.txt
+          echo "===== CONSOLE TAIL ====="
+          tail -c 6000 console.txt
+          echo "======================"
+
+      - name: Upload console
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: console-${{ matrix.name }}
+          path: img/console.txt
+          if-no-files-found: warn
