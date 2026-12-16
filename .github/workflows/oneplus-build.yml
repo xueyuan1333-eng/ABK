@@ -538,15 +538,35 @@ jobs:
           cp "$IMAGE_PATH" Image
 
           if [ "$EFFECTIVE_KPM" = "true" ]; then
-            mkdir -p kpm_patch_temp
-            cd kpm_patch_temp
-            curl -LO https://github.com/SukiSU-Ultra/SukiSU_KernelPatch_patch/releases/download/0.13.0/patch_linux
+            # Nova 驱动 (extension/kpm/bridge.h) 走 __arm64_sys_truncate 魔数桥，ABI=2；
+            # 0.13.0 payload 还在 hook 老式 sukisu_kpm_* 符号（内核不存在）→ 全部 hook faild。
+            # 必须用 SukiSU-Nova fork main 的 payload（truncate 桥 + ABI=2），从源码编译 patch_linux。
+            sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu xxd
+            git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git kpm_src
+            cd kpm_src
+            make -C kernel clean || true
+            make -C kernel TARGET_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
+            cmake -S tools -B tools/build -DCMAKE_BUILD_TYPE=Release
+            cmake --build tools/build -j"$(nproc)"
+            cp kernel/kpimg patch/res/kpimg
+            cp tools/build/kptools patch/res/kptools-linux
+            cd patch
+            g++ -o encrypt encrypt.cpp -O3 -std=c++17
+            ./encrypt res/kpimg res/kpimg.enc
+            xxd -i res/kpimg.enc > include/kpimg_enc.h
+            xxd -i res/kptools-linux > include/kptools_linux.h
+            printf 'static const unsigned char res_kptools_android[] = { 0 };\nstatic const unsigned int res_kptools_android_len = 1;\n' > include/kptools_android.h
+            mkdir -p build-linux/res
+            cp res/kpimg.enc build-linux/res/kpimg.enc
+            cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release
+            cmake --build build-linux -j"$(nproc)"
+            mv build-linux/patch patch_linux
             chmod +x patch_linux
             cp "$WORKSPACE/AnyKernel3/Image" ./Image
             ./patch_linux
             mv oImage "$WORKSPACE/AnyKernel3/Image"
             cd "$WORKSPACE"
-            rm -rf kpm_patch_temp
+            rm -rf kpm_src
           fi
 
           case "$KSU_VARIANT" in
