@@ -6,7 +6,7 @@ on:
         description: "p1 (sm8735) KPM build run id"
         required: true
         type: string
-        default: "49853769575"
+        default: "49891131974"
       p1_baseline_run_id:
         description: "p1 (sm8735) SUSFS baseline build run id"
         required: true
@@ -16,7 +16,7 @@ on:
         description: "p2 (mt6878) KPM build run id"
         required: true
         type: string
-        default: "49850753010"
+        default: "49891141192"
 
 permissions:
   actions: read
@@ -77,3 +77,26 @@ jobs:
           name: console-${{ matrix.name }}
           path: img/console.txt
           if-no-files-found: warn
+
+      - name: Verify boot result
+        run: |
+          set -e
+          console=img/console.txt
+          if grep -q "Unable to handle kernel" "$console"; then
+            echo "::error::kernel fault during boot"
+            grep -n -A25 "Unable to handle kernel" "$console" | head -80
+            exit 1
+          fi
+          if ! grep -q "VFS: Unable to mount root fs" "$console"; then
+            echo "::error::expected no-rootfs VFS panic was not reached"
+            tail -80 "$console"
+            exit 1
+          fi
+          if [ "${{ matrix.name }}" != "p1-susfs-baseline" ]; then
+            if ! grep -q "KP KernelPatch Version" "$console"; then
+              echo "::error::KernelPatch banner missing from KPM boot"
+              tail -80 "$console"
+              exit 1
+            fi
+          fi
+          echo "boot verification passed"
