@@ -533,6 +533,12 @@ jobs:
           fi
           if [ "$KSU_VARIANT" != "None" ]; then
             echo "CONFIG_KSU=y" >> "$DEFCONFIG_PATH"
+            # SukiSU syscall redirect（execve/newfstatat/faccessat → su）依赖
+            # sys_enter tracepoint：CONFIG_HAVE_SYSCALL_TRACEPOINTS 只是架构能力，
+            # 实际 tracepoint 存在需要 CONFIG_FTRACE_SYSCALLS=y。mt6878 出厂
+            # defconfig 未开启它，导致 register_trace_prio_sys_enter 失败、
+            # shell su 完全不可用（prctl 走 lsm_hook 不受影响）。显式打开。
+            grep -q '^CONFIG_FTRACE_SYSCALLS=y' "$DEFCONFIG_PATH" || echo 'CONFIG_FTRACE_SYSCALLS=y' >> "$DEFCONFIG_PATH"
           fi
           if [ "$EFFECTIVE_KPM" = "true" ]; then
             # KPM 探测路径由驱动 extension/kpm.c 的 #ifdef CONFIG_KPM 决定：
