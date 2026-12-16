@@ -156,7 +156,7 @@ jobs:
       ksu_variant: ${{ inputs.ksu_variant }}
       nyasu_modules: ${{ inputs.nyasu_modules }}
       enable_susfs: ${{ inputs.enable_susfs }}
-      use_kpm: false
+      use_kpm: ${{ inputs.use_kpm }}
       use_lz4kd: ${{ inputs.use_lz4kd }}
       use_bbg: ${{ inputs.use_bbg }}
       use_bbr: ${{ inputs.use_bbr }}
