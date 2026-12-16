@@ -376,6 +376,112 @@ jobs:
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/.github/scripts/prepare-nyasu-build.py" --root-solution "$KSU_VARIANT" --kernel-root "$GITHUB_WORKSPACE/oneplus_workspace/kernel_workspace/kernel_platform" --nyasu-root "$GITHUB_WORKSPACE/nyasu-source" --worktree-root "$GITHUB_WORKSPACE/nyasu-worktrees" --modules "${NYASU_MODULES:-}" --kernel-version "$KERNEL_VERSION"
 
+      - name: 应用 SUSFS 内核补丁
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${EFFECTIVE_ENABLE_SUSFS:-false}" != "true" ]; then
+            echo "SUSFS 未启用（EFFECTIVE_ENABLE_SUSFS=${EFFECTIVE_ENABLE_SUSFS:-false}），跳过内核补丁"
+            exit 0
+          fi
+          WORKSPACE="$GITHUB_WORKSPACE/oneplus_workspace"
+          KERNEL_ROOT="$WORKSPACE/kernel_workspace/kernel_platform"
+          COMMON_ROOT="$KERNEL_ROOT/common"
+          SUSFS_DIR="$RUNNER_TEMP/susfs4ksu"
+
+          # susfs4ksu upstream branch mapping (the official GitLab repo is often
+          # unavailable; use up-to-date GitHub mirrors of the same v2.4.0 commit,
+          # then the official GitLab repo as last fallback).  SukiSU Nova's ksud
+          # implements the SuSFS v2.4.0 ABI, so the commit is pinned.
+          case "$KERNEL_VERSION" in
+            6.1)
+              SUSFS_BRANCH="gki-android14-6.1"
+              SUSFS_COMMIT="fda3dab6d5a65fbd7e883760d49c311bdf8313d9"
+              ;;
+            6.6)
+              SUSFS_BRANCH="gki-android15-6.6"
+              SUSFS_COMMIT="d7351e7bafb92a4e4ada170c96311ddb7a9b1815"
+              ;;
+            6.12)
+              SUSFS_BRANCH="gki-android16-6.12"
+              SUSFS_COMMIT="d76cbfa9b467183868bccb0dc7e202e6eefb4327"
+              ;;
+            *)
+              echo "::error::SUSFS unsupported kernel version: $KERNEL_VERSION"
+              exit 1
+              ;;
+          esac
+
+          SUSFS_REPOS=(
+            "https://github.com/guruji-byte/susfs4ksu.git"
+            "https://github.com/midori01/susfs4ksu.git"
+            "https://gitlab.com/simonpunk/susfs4ksu.git"
+          )
+          cloned=0
+          for repo in "${SUSFS_REPOS[@]}"; do
+            for attempt in 1 2 3; do
+              rm -rf "$SUSFS_DIR"
+              echo "克隆 SUSFS 补丁仓库: $repo branch=$SUSFS_BRANCH attempt=$attempt/3"
+              if git -c http.version=HTTP/1.1 clone --depth=1 --single-branch \
+                  --branch "$SUSFS_BRANCH" "$repo" "$SUSFS_DIR"; then
+                if [ "$(git -C "$SUSFS_DIR" rev-parse HEAD)" != "$SUSFS_COMMIT" ]; then
+                  git -C "$SUSFS_DIR" fetch --depth=1 origin "$SUSFS_COMMIT" >/dev/null 2>&1 || true
+                  git -C "$SUSFS_DIR" checkout --detach "$SUSFS_COMMIT" >/dev/null 2>&1 || true
+                fi
+                if [ "$(git -C "$SUSFS_DIR" rev-parse HEAD)" = "$SUSFS_COMMIT" ]; then
+                  cloned=1
+                  break 2
+                fi
+                echo "::warning::$repo/$SUSFS_BRANCH HEAD 与锁定提交 $SUSFS_COMMIT 不一致，尝试下一个镜像"
+              fi
+              sleep $((attempt * 3))
+            done
+          done
+          if [ "$cloned" != "1" ]; then
+            echo "::error::所有 SUSFS 镜像均克隆失败或未匹配锁定提交 $SUSFS_COMMIT"
+            exit 1
+          fi
+
+          SUSFS_VERSION="$(grep -E '^#define[[:space:]]+SUSFS_VERSION' \
+            "$SUSFS_DIR/kernel_patches/include/linux/susfs.h" | awk '{print $3}' | tr -d '"')"
+          echo "SUSFS 版本: ${SUSFS_VERSION:-unknown} branch=$SUSFS_BRANCH commit=$SUSFS_COMMIT"
+          if [ "$SUSFS_VERSION" != "v2.4.0" ]; then
+            echo "::error::SUSFS 版本 $SUSFS_VERSION 与 SukiSU Nova ksud ABI (v2.4.0) 不匹配"
+            exit 1
+          fi
+
+          python3 "$GITHUB_WORKSPACE/.github/scripts/apply_oneplus_susfs.py" \
+            --version "$KERNEL_VERSION" \
+            --common "$COMMON_ROOT" \
+            --susfs "$SUSFS_DIR"
+
+      - name: 补齐 KernelSU SUSFS 兼容层
+        if: ${{ env.KSU_VARIANT == 'SukiSU' || env.KSU_VARIANT == 'Official' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${EFFECTIVE_ENABLE_SUSFS:-false}" != "true" ]; then
+            echo "SUSFS 未启用（EFFECTIVE_ENABLE_SUSFS=${EFFECTIVE_ENABLE_SUSFS:-false}），跳过 KernelSU 兼容层"
+            exit 0
+          fi
+          WORKSPACE="$GITHUB_WORKSPACE/oneplus_workspace"
+          KERNEL_ROOT="$WORKSPACE/kernel_workspace/kernel_platform"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/fix_sukisu_nova_susfs.py" \
+            "$KERNEL_ROOT/KernelSU/kernel"
+          grep -q 'config KSU_SUSFS' "$KERNEL_ROOT/KernelSU/kernel/Kconfig"
+          grep -q 'feature/susfs_compat.o' "$KERNEL_ROOT/KernelSU/kernel/Kbuild"
+          echo "KernelSU SUSFS 兼容层已就绪 ($KSU_VARIANT)"
+
+      - name: 检查 BakaSU 内置 SUSFS 支持
+        if: ${{ env.KSU_VARIANT == 'BakaSU' }}
+        shell: bash
+        run: |
+          if [ "${EFFECTIVE_ENABLE_SUSFS:-false}" = "true" ]; then
+            echo "BakaSU 使用内置 SUSFS 支持，仅需内核侧 50_add_susfs 补丁与 SUSFS CONFIG"
+          else
+            echo "SUSFS 未启用，跳过 BakaSU SUSFS 检查"
+          fi
+
       - name: 清理 OnePlus ABI 列表和版本后缀
         shell: bash
         run: |
@@ -435,6 +541,25 @@ jobs:
             # 是其 select 项（KPM 依赖 kallsyms 全量符号表做运行时解析）。
             echo "CONFIG_KPM=y" >> "$DEFCONFIG_PATH"
             echo "CONFIG_KALLSYMS_ALL=y" >> "$DEFCONFIG_PATH"
+          fi
+          if [ "$EFFECTIVE_ENABLE_SUSFS" = "true" ]; then
+            # SUSFS 内核补丁 (50_add_susfs_in_gki-*.patch) 的 Kconfig 符号在
+            # KernelSU/kernel/Kconfig 中（SukiSU/Official 由 fix_sukisu_nova_susfs.py
+            # 注入，BakaSU 内置）。必须在此处、mt6878 出厂 defconfig 覆写之后追加，
+            # 与 CONFIG_KPM 同一位置；Qualcomm 6.6 路径也走这里。
+            cat >> "$DEFCONFIG_PATH" <<'EOF'
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          CONFIG_KSU_SUSFS_ENABLE_LOG=y
+          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+          CONFIG_KSU_SUSFS_SUS_MAP=y
+          CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
+          EOF
           fi
 
           cat >> "$DEFCONFIG_PATH" <<'EOF'
@@ -517,6 +642,18 @@ jobs:
             grep '^CONFIG_KPM' "$COMMON_ROOT/out/.config" || true
             grep -q '^CONFIG_KPM=y' "$COMMON_ROOT/out/.config" || { echo "::error::CONFIG_KPM 未生效（.config 中缺失或未设 y）"; exit 1; }
             echo "::notice::CONFIG_KPM=y 已生效，KPM 探测路径参与编译"
+          fi
+          # 编译期验证：SUSFS 内核集成必须真正进入最终 .config（与 CONFIG_KPM 验证同款）。
+          if [ "$EFFECTIVE_ENABLE_SUSFS" = "true" ]; then
+            echo "===== SUSFS .config 生效证据 ====="
+            grep '^CONFIG_KSU_SUSFS' "$COMMON_ROOT/out/.config" || true
+            grep -q '^CONFIG_KSU_SUSFS=y' "$COMMON_ROOT/out/.config" || { echo "::error::CONFIG_KSU_SUSFS 未生效（.config 中缺失或未设 y）"; exit 1; }
+            grep -q '^CONFIG_KSU_SUSFS_ENABLE_LOG=y' "$COMMON_ROOT/out/.config" || { echo "::error::CONFIG_KSU_SUSFS_ENABLE_LOG 未生效"; exit 1; }
+            echo "::notice::CONFIG_KSU_SUSFS=y 已生效，SUSFS 内核集成参与编译"
+            if [ -f "$COMMON_ROOT/out/arch/arm64/boot/Image" ]; then
+              echo "===== SUSFS Image 字符串证据 ====="
+              grep -a -o -m1 'susfs[^[:space:]]*' "$COMMON_ROOT/out/arch/arm64/boot/Image" || true
+            fi
           fi
           ccache -s
 
