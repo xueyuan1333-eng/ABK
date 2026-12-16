@@ -543,6 +543,8 @@ jobs:
             # 必须用 SukiSU-Nova fork main 的 payload（truncate 桥 + ABI=2），从源码编译 patch_linux。
             sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu xxd
             git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git kpm_src
+            # Ubuntu 交叉 gcc 默认 -fstack-protector-strong，kpimg freestanding 无 __stack_chk_guard → 补 -fno-stack-protector
+            sed -i 's/^CFLAGS += -Wall -fno-builtin -std=gnu11 -nostdinc -mgeneral-regs-only -ffixed-x18$/& -fno-stack-protector/' kpm_src/kernel/Makefile
             cd kpm_src
             make -C kernel clean || true
             make -C kernel TARGET_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
