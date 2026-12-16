@@ -460,13 +460,16 @@ jobs:
             )
           fi
           MAKE_COMMON=(make -j"$(nproc --all)" LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" PAHOLE=../../prebuilts/kernel-build-tools/linux-x86/bin/pahole LD=ld.lld HOSTLD=ld.lld O=out "${KSU_KCFLAGS[@]}")
+          # 新版 glibc/clang 下 strchr 返回值保留输入的 const 限定，libbpf resolve_full_path
+          # 里 char *next_path 接住会触发 [-Werror,-Wincompatible-pointer-types-discards-qualifiers]，
+          # 打挂 resolve_btfids host 工具编译（CONFIG_DEBUG_INFO_BTF=y 的树必经）。
+          libbpf=tools/lib/bpf/libbpf.c
+          if [[ -f "$libbpf" ]] && grep -Fq "next_path = strchr(s, ':');" "$libbpf"; then
+            sed -i -E 's/^([[:space:]]*)char \*next_path;[[:space:]]*$/\1const char *next_path;/' "$libbpf"
+          fi
+
           case "$KERNEL_VERSION" in
             6.1)
-              # Host libc can preserve the const qualifier of strchr's input.
-              libbpf=tools/lib/bpf/libbpf.c
-              if [[ -f "$libbpf" ]] && grep -Fq "next_path = strchr(s, ':');" "$libbpf"; then
-                sed -i -E 's/^([[:space:]]*)char \*next_path;[[:space:]]*$/\1const char *next_path;/' "$libbpf"
-              fi
               export KBUILD_BUILD_TIMESTAMP="Tue Mar 10 03:53:33 UTC 2026"
               export PATH="$WORKSPACE/kernel_workspace/kernel_platform/prebuilts/clang/host/linux-x86/clang-r487747c/bin:$PATH"
               "${MAKE_COMMON[@]}" RUSTC=../../prebuilts/rust/linux-x86/1.73.0b/bin/rustc KCFLAGS+=-O2 gki_defconfig all
