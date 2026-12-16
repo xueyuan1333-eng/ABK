@@ -376,12 +376,12 @@ jobs:
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/.github/scripts/prepare-nyasu-build.py" --root-solution "$KSU_VARIANT" --kernel-root "$GITHUB_WORKSPACE/oneplus_workspace/kernel_workspace/kernel_platform" --nyasu-root "$GITHUB_WORKSPACE/nyasu-source" --worktree-root "$GITHUB_WORKSPACE/nyasu-worktrees" --modules "${NYASU_MODULES:-}" --kernel-version "$KERNEL_VERSION"
 
-      - name: 应用 mt6878 syscall 直补补丁
+      - name: 应用 mt6878/sm8735 syscall 直补补丁
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$CPU" != "mt6878" ]; then
-            echo "非 mt6878（CPU=$CPU），跳过 syscall 直补补丁"
+          if [ "$CPU" != "mt6878" ] && [ "$CPU" != "sm8735" ]; then
+            echo "非 mt6878/sm8735（CPU=$CPU），跳过 syscall 直补补丁"
             exit 0
           fi
           if [ "$KSU_VARIANT" != "SukiSU" ]; then
@@ -396,13 +396,14 @@ jobs:
           test -d "$KSU_KERNEL_DIR" || { echo "::error::未找到 KernelSU/kernel: $KSU_KERNEL_DIR"; exit 1; }
           test -f "$PATCH_FILE" || { echo "::error::未找到补丁文件: $PATCH_FILE"; exit 1; }
           # 补丁路径相对于 KernelSU/kernel 目录生成，用 --directory=kernel 应用到 KernelSU 仓库。
+          # mt6878（Turbo 6X）与 sm8735（Turbo 6）共用同一 pinned SukiSU Nova 源。
           # 必须在 SUSFS 兼容层脚本之前应用：fix_sukisu_nova_susfs.py 会改写
           # hook/syscall_event_bridge.c 中与补丁 hunk 相邻的 su_compat 判断行。
           git -C "$KSU_DIR" apply --check --directory=kernel "$PATCH_FILE"
           git -C "$KSU_DIR" apply --directory=kernel "$PATCH_FILE"
           grep -q 'ksu_passthrough_syscall' "$KSU_KERNEL_DIR/hook/syscall_hook.h"
           grep -q 'ksu_syscall_direct_hooks_install' "$KSU_KERNEL_DIR/hook/syscall_hook_manager.c"
-          echo "mt6878 syscall 直补补丁已应用（SukiSU Nova，CONFIG_FTRACE_SYSCALLS 保持关闭）"
+          echo "$CPU: syscall 直补补丁已应用（SukiSU Nova，CONFIG_FTRACE_SYSCALLS 保持关闭）"
 
       - name: 应用 SUSFS 内核补丁
         shell: bash
@@ -561,16 +562,16 @@ jobs:
           fi
           if [ "$KSU_VARIANT" != "None" ]; then
             echo "CONFIG_KSU=y" >> "$DEFCONFIG_PATH"
-            if [ "$CPU" = "mt6878" ]; then
-              # mt6878 出厂 defconfig 关闭 CONFIG_FTRACE_SYSCALLS，Nova 走
-              # hook/arm64/syscall_hook.c 的静态 syscall table wrapper 直补
-              # （见“应用 mt6878 syscall 直补补丁”步骤），这里不打开 tracepoint。
-              echo "mt6878: 保持 CONFIG_FTRACE_SYSCALLS 关闭，使用静态 syscall table wrapper 直补"
+            if [ "$CPU" = "mt6878" ] || [ "$CPU" = "sm8735" ]; then
+              # mt6878/sm8735（Turbo 6X / Turbo 6）出厂基线均关闭 CONFIG_FTRACE_SYSCALLS。
+              # 打开它会让 __trace_trigger_soft_disabled 等符号的 MODVERSIONS CRC 与
+              # vendor .ko 预期不一致（p1 sm8735 实测 vendor 模块全部加载失败 bootloop），
+              # 因此 mt6878/sm8735 一律不追加；Nova 改走 hook/arm64/syscall_hook.c 的
+              # 静态 syscall table wrapper 直补（见“应用 mt6878/sm8735 syscall 直补补丁”步骤）。
+              echo "$CPU: 保持 CONFIG_FTRACE_SYSCALLS 关闭，使用静态 syscall table wrapper 直补"
             else
-              # SukiSU syscall redirect（execve/newfstatat/faccessat → su）依赖
-              # sys_enter tracepoint：CONFIG_HAVE_SYSCALL_TRACEPOINTS 只是架构能力，
-              # 实际 tracepoint 存在需要 CONFIG_FTRACE_SYSCALLS=y。mt6878 之外的
-              # 机型保持显式打开（sm8735 等原有行为不变）。
+              # 其它机型保持原有行为不变：SukiSU syscall redirect 依赖 sys_enter
+              # tracepoint，实际 tracepoint 存在需要 CONFIG_FTRACE_SYSCALLS=y，显式打开。
               grep -q '^CONFIG_FTRACE_SYSCALLS=y' "$DEFCONFIG_PATH" || echo 'CONFIG_FTRACE_SYSCALLS=y' >> "$DEFCONFIG_PATH"
             fi
           fi
