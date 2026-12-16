@@ -428,6 +428,14 @@ jobs:
           if [ "$KSU_VARIANT" != "None" ]; then
             echo "CONFIG_KSU=y" >> "$DEFCONFIG_PATH"
           fi
+          if [ "$EFFECTIVE_KPM" = "true" ]; then
+            # KPM 探测路径由驱动 extension/kpm.c 的 #ifdef CONFIG_KPM 决定：
+            # 缺失时 supported 恒 0，KP blob 注入后无人调用。驱动 Kconfig 虽
+            # default y，但 GKI defconfig 合并未采纳，这里显式打开；KALLSYMS_ALL
+            # 是其 select 项（KPM 依赖 kallsyms 全量符号表做运行时解析）。
+            echo "CONFIG_KPM=y" >> "$DEFCONFIG_PATH"
+            echo "CONFIG_KALLSYMS_ALL=y" >> "$DEFCONFIG_PATH"
+          fi
 
           cat >> "$DEFCONFIG_PATH" <<'EOF'
           CONFIG_TMPFS_XATTR=y
@@ -504,6 +512,12 @@ jobs:
               make -j"$(nproc --all)" LLVM_IAS=1 LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" RUSTC=../../prebuilts/rust/linux-x86/1.73.0b/bin/rustc PAHOLE=../../prebuilts/kernel-build-tools/linux-x86/bin/pahole LD=ld.lld HOSTLD=ld.lld O=out "${KSU_KCFLAGS[@]}" gki_defconfig all
               ;;
           esac
+          # 编译期验证：CONFIG_KPM 必须真进入 .config，否则 KPM supported 恒 0。
+          if [ "$EFFECTIVE_KPM" = "true" ]; then
+            grep '^CONFIG_KPM' "$COMMON_ROOT/out/.config" || true
+            grep -q '^CONFIG_KPM=y' "$COMMON_ROOT/out/.config" || { echo "::error::CONFIG_KPM 未生效（.config 中缺失或未设 y）"; exit 1; }
+            echo "::notice::CONFIG_KPM=y 已生效，KPM 探测路径参与编译"
+          fi
           ccache -s
 
       - name: 打包 AnyKernel3
