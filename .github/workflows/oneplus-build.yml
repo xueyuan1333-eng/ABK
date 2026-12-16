@@ -349,6 +349,14 @@ jobs:
             return 1
           }
           repo_sync_retry
+          if [ "$CPU" = "mt6878" ]; then
+            # mt6878 内核树内的 vendor 符号链接有两套基准（common/vendor 与
+            # kernel_platform/vendor），而 modules 仓库同步在 kernel_workspace 根。
+            # 补齐兼容链接，让两种相对深度都解析到真实 vendor 源码。
+            WS="$GITHUB_WORKSPACE/oneplus_workspace/kernel_workspace"
+            [ -e "$WS/kernel_platform/vendor" ] || ln -sfn ../vendor "$WS/kernel_platform/vendor"
+            [ -e "$WS/kernel_platform/common/vendor" ] || ln -sfn ../../vendor "$WS/kernel_platform/common/vendor"
+          fi
 
       - name: 设置模块构建 Python
         uses: actions/setup-python@v6
