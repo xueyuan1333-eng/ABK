@@ -1,0 +1,310 @@
+diff --git a/feature/sucompat.c b/feature/sucompat.c
+index 003f86b..d849007 100644
+--- a/feature/sucompat.c
++++ b/feature/sucompat.c
+@@ -101,7 +101,7 @@ long ksu_handle_faccessat_sucompat(int orig_nr, struct pt_regs *regs)
+             pr_info("faccessat su->ksud!\n");
+             orig_filename = *filename_user;
+             *filename_user = ksud_user_path();
+-            ret = ksu_syscall_table[orig_nr](regs);
++            ret = ksu_passthrough_syscall(orig_nr, regs);
+             revert_creds(old_cred);
+             *filename_user = orig_filename;
+             return ret;
+@@ -111,7 +111,7 @@ long ksu_handle_faccessat_sucompat(int orig_nr, struct pt_regs *regs)
+     }
+ 
+ do_orig_facessat:
+-    return ksu_syscall_table[orig_nr](regs);
++    return ksu_passthrough_syscall(orig_nr, regs);
+ }
+ 
+ long ksu_handle_stat_sucompat(int orig_nr, struct pt_regs *regs)
+@@ -136,7 +136,7 @@ long ksu_handle_stat_sucompat(int orig_nr, struct pt_regs *regs)
+             pr_info("newfstatat su->ksud!\n");
+             orig_filename = *filename_user;
+             *filename_user = ksud_user_path();
+-            ret = ksu_syscall_table[orig_nr](regs);
++            ret = ksu_passthrough_syscall(orig_nr, regs);
+             revert_creds(old_cred);
+             *filename_user = orig_filename;
+             return ret;
+@@ -146,7 +146,7 @@ long ksu_handle_stat_sucompat(int orig_nr, struct pt_regs *regs)
+     }
+ 
+ do_orig_stat:
+-    return ksu_syscall_table[orig_nr](regs);
++    return ksu_passthrough_syscall(orig_nr, regs);
+ }
+ 
+ static long ksu_handle_execve_sucompat_common(const char __user **filename_user,
+@@ -225,7 +225,7 @@ static long ksu_handle_execve_sucompat_common(const char __user **filename_user,
+     }
+     ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
+ 
+-    ret = ksu_syscall_table[__NR_execveat](regs);
++    ret = ksu_passthrough_syscall(__NR_execveat, regs);
+     if (ret < 0) {
+         ksu_close_fd(tmp_fd);
+         PT_REGS_SYSCALL_PARM1(regs) = orig_regs[0];
+@@ -244,7 +244,7 @@ static long ksu_handle_execve_sucompat_common(const char __user **filename_user,
+     return ret;
+ 
+ do_orig_execve:
+-    return ksu_syscall_table[orig_nr](regs);
++    return ksu_passthrough_syscall(orig_nr, regs);
+ }
+ 
+ long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
+diff --git a/hook/arm64/syscall_hook.c b/hook/arm64/syscall_hook.c
+index f8d052c..655821a 100644
+--- a/hook/arm64/syscall_hook.c
++++ b/hook/arm64/syscall_hook.c
+@@ -5,6 +5,7 @@
+ #include <linux/kallsyms.h>
+ #include <linux/mutex.h>
+ #include <asm/cacheflush.h>
++#include <asm/unistd.h>
+ #include "infra/symbol_resolver.h"
+ #include "../patch_memory.h"
+ #include "arch.h"
+@@ -17,6 +18,11 @@ int ksu_dispatcher_nr = -1;
+ // context, written with WRITE_ONCE from init/exit context.
+ static ksu_syscall_hook_fn syscall_hooks[__NR_syscalls];
+ 
++// Original handlers saved for direct-patched syscall table entries.
++// Only populated when CONFIG_FTRACE_SYSCALLS is disabled; all entries stay
++// NULL in tracepoint mode.
++static syscall_fn_t ksu_direct_orig[__NR_syscalls];
++
+ // Track all hooked syscall entries for restoration.
+ // Protected by hooked_entries_lock.
+ struct syscall_hook_entry {
+@@ -197,6 +203,72 @@ bool ksu_has_syscall_hook(int nr)
+     return READ_ONCE(syscall_hooks[nr]) != NULL;
+ }
+ 
++// Pass through to the real syscall handler. Must be used by hook handlers
++// instead of calling ksu_syscall_table[nr] directly, because in direct-hook
++// mode the table entry points at our wrapper and would recurse.
++long ksu_passthrough_syscall(int nr, const struct pt_regs *regs)
++{
++    syscall_fn_t fn;
++
++    if (unlikely(nr < 0 || nr >= __NR_syscalls || !ksu_syscall_table))
++        return -ENOSYS;
++
++    fn = READ_ONCE(ksu_direct_orig[nr]);
++    if (unlikely(!fn))
++        fn = READ_ONCE(ksu_syscall_table[nr]);
++    return fn(regs);
++}
++
++#if !defined(CONFIG_FTRACE_SYSCALLS)
++// Static wrappers installed into syscall_table[] when the sys_enter tracepoint
++// is unavailable. Each wrapper routes to the registered hook first, then to
++// the saved original handler, and finally falls back to the current table
++// entry if a hook is unregistered while a syscall is in flight.
++#define KSU_DEFINE_DIRECT_SYSCALL_WRAPPER(nr)                                                      \
++    static long __nocfi ksu_table_hook_##nr(const struct pt_regs *regs)                            \
++    {                                                                                              \
++        ksu_syscall_hook_fn fn = READ_ONCE(syscall_hooks[nr]);                                     \
++        syscall_fn_t orig;                                                                         \
++                                                                                                   \
++        if (likely(fn))                                                                            \
++            return fn(nr, regs);                                                                   \
++        orig = READ_ONCE(ksu_direct_orig[nr]);                                                     \
++        if (likely(orig))                                                                          \
++            return orig(regs);                                                                     \
++        return ksu_syscall_table[nr](regs);                                                        \
++    }
++
++KSU_DEFINE_DIRECT_SYSCALL_WRAPPER(__NR_setresuid)
++KSU_DEFINE_DIRECT_SYSCALL_WRAPPER(__NR_execve)
++KSU_DEFINE_DIRECT_SYSCALL_WRAPPER(__NR_execveat)
++KSU_DEFINE_DIRECT_SYSCALL_WRAPPER(__NR_newfstatat)
++KSU_DEFINE_DIRECT_SYSCALL_WRAPPER(__NR_faccessat)
++
++static void ksu_syscall_direct_hook_install(int nr, syscall_fn_t wrapper)
++{
++    if (!READ_ONCE(syscall_hooks[nr]))
++        return;
++
++    ksu_syscall_table_hook(nr, wrapper, &ksu_direct_orig[nr]);
++    pr_info("direct hook syscall %d, 0x%lx -> 0x%lx\n", nr, (unsigned long)ksu_direct_orig[nr],
++            (unsigned long)wrapper);
++}
++#endif
++
++void ksu_syscall_direct_hooks_install(void)
++{
++#if !defined(CONFIG_FTRACE_SYSCALLS)
++    if (!ksu_syscall_table)
++        return;
++
++    ksu_syscall_direct_hook_install(__NR_setresuid, ksu_table_hook___NR_setresuid);
++    ksu_syscall_direct_hook_install(__NR_execve, ksu_table_hook___NR_execve);
++    ksu_syscall_direct_hook_install(__NR_execveat, ksu_table_hook___NR_execveat);
++    ksu_syscall_direct_hook_install(__NR_newfstatat, ksu_table_hook___NR_newfstatat);
++    ksu_syscall_direct_hook_install(__NR_faccessat, ksu_table_hook___NR_faccessat);
++#endif
++}
++
+ void __init ksu_syscall_hook_init(void)
+ {
+     int ni_slot;
+@@ -248,6 +320,7 @@ clear_state:
+     // (done by ksu_syscall_hook_manager_exit before calling us), so no new
+     // dispatches will occur.
+     memset(syscall_hooks, 0, sizeof(syscall_hooks));
++    memset(ksu_direct_orig, 0, sizeof(ksu_direct_orig));
+     ksu_dispatcher_nr = -1;
+ 
+     pr_info("all syscall hooks restored\n");
+diff --git a/hook/riscv64/syscall_hook.c b/hook/riscv64/syscall_hook.c
+index 1eaf2cd..a1f0576 100644
+--- a/hook/riscv64/syscall_hook.c
++++ b/hook/riscv64/syscall_hook.c
+@@ -196,6 +196,17 @@ bool ksu_has_syscall_hook(int nr)
+     return READ_ONCE(syscall_hooks[nr]) != NULL;
+ }
+ 
++long ksu_passthrough_syscall(int nr, const struct pt_regs *regs)
++{
++    if (unlikely(nr < 0 || nr >= __NR_syscalls || !ksu_syscall_table))
++        return -ENOSYS;
++    return ksu_syscall_table[nr](regs);
++}
++
++void ksu_syscall_direct_hooks_install(void)
++{
++}
++
+ void __init ksu_syscall_hook_init(void)
+ {
+     int ni_slot;
+diff --git a/hook/syscall_event_bridge.c b/hook/syscall_event_bridge.c
+index 50dd0bd..9fd19ef 100644
+--- a/hook/syscall_event_bridge.c
++++ b/hook/syscall_event_bridge.c
+@@ -51,7 +51,7 @@ static int ksu_handle_init_mark_tracker(const char __user **filename_user)
+ long __nocfi ksu_hook_newfstatat(int orig_nr, const struct pt_regs *regs)
+ {
+     if (!ksu_su_compat_enabled)
+-        return ksu_syscall_table[orig_nr](regs);
++        return ksu_passthrough_syscall(orig_nr, regs);
+ 
+     return ksu_handle_stat_sucompat(orig_nr, (struct pt_regs *)regs);
+ }
+@@ -59,7 +59,7 @@ long __nocfi ksu_hook_newfstatat(int orig_nr, const struct pt_regs *regs)
+ long __nocfi ksu_hook_faccessat(int orig_nr, const struct pt_regs *regs)
+ {
+     if (!ksu_su_compat_enabled)
+-        return ksu_syscall_table[orig_nr](regs);
++        return ksu_passthrough_syscall(orig_nr, regs);
+ 
+     return ksu_handle_faccessat_sucompat(orig_nr, (struct pt_regs *)regs);
+ }
+@@ -115,7 +115,7 @@ static long __nocfi ksu_hook_execve_common(int orig_nr, const struct pt_regs *re
+         return ret;
+     }
+ 
+-    ret = ksu_syscall_table[orig_nr](regs);
++    ret = ksu_passthrough_syscall(orig_nr, regs);
+     ksu_sulog_emit_pending(pending_root_execve, ret, GFP_KERNEL);
+     return ret;
+ }
+@@ -133,7 +133,7 @@ long __nocfi ksu_hook_execveat(int orig_nr, const struct pt_regs *regs)
+ long __nocfi ksu_hook_setresuid(int orig_nr, const struct pt_regs *regs)
+ {
+     uid_t old_uid = current_uid().val;
+-    long ret = ksu_syscall_table[orig_nr](regs);
++    long ret = ksu_passthrough_syscall(orig_nr, regs);
+ 
+     if (ret < 0)
+         return ret;
+diff --git a/hook/syscall_hook.h b/hook/syscall_hook.h
+index d4921bf..8b83ef7 100644
+--- a/hook/syscall_hook.h
++++ b/hook/syscall_hook.h
+@@ -16,7 +16,7 @@ extern int ksu_dispatcher_nr;
+ // Syscall hook handler type.
+ // orig_nr: the original syscall number before redirection
+ // regs: the original pt_regs from userspace
+-// Handler is responsible for calling ksu_syscall_table[orig_nr](regs) if needed.
++// Handler is responsible for calling ksu_passthrough_syscall(orig_nr, regs) if needed.
+ typedef long (*ksu_syscall_hook_fn)(int orig_nr, const struct pt_regs *regs);
+ 
+ // --- Dispatcher-based hook API (register/unregister) ---
+@@ -47,6 +47,15 @@ void ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old);
+ // (e.g. ksud unhooking __NR_read after init.rc injection is done).
+ void ksu_syscall_table_unhook(int nr);
+ 
++// Pass through to the real syscall handler without recursing into any direct
++// syscall table wrapper installed by ksu_syscall_direct_hooks_install().
++long ksu_passthrough_syscall(int nr, const struct pt_regs *regs);
++
++// Install static wrappers for hooked syscall table entries when
++// CONFIG_FTRACE_SYSCALLS is disabled (no sys_enter tracepoint redirection).
++// No-op when tracepoint redirection is available.
++void ksu_syscall_direct_hooks_install(void);
++
+ void ksu_syscall_hook_init(void);
+ void ksu_syscall_hook_exit(void);
+ 
+diff --git a/hook/syscall_hook_manager.c b/hook/syscall_hook_manager.c
+index c11eb9d..e184c27 100644
+--- a/hook/syscall_hook_manager.c
++++ b/hook/syscall_hook_manager.c
+@@ -156,6 +156,10 @@ void __init ksu_syscall_hook_manager_init(void)
+ 
+     ksu_setuid_hook_init();
+     ksu_sucompat_init();
++
++    // Without CONFIG_FTRACE_SYSCALLS the sys_enter tracepoint never fires, so
++    // patch the hooked syscall table entries with static wrappers instead.
++    ksu_syscall_direct_hooks_install();
+ }
+ 
+ void __exit ksu_syscall_hook_manager_exit(void)
+diff --git a/hook/x86_64/syscall_hook.c b/hook/x86_64/syscall_hook.c
+index b875f06..9648153 100644
+--- a/hook/x86_64/syscall_hook.c
++++ b/hook/x86_64/syscall_hook.c
+@@ -203,6 +203,17 @@ bool ksu_has_syscall_hook(int nr)
+     return READ_ONCE(syscall_hooks[nr]) != NULL;
+ }
+ 
++long ksu_passthrough_syscall(int nr, const struct pt_regs *regs)
++{
++    if (unlikely(nr < 0 || nr >= __NR_syscalls || !ksu_syscall_table))
++        return -ENOSYS;
++    return ksu_syscall_table[nr](regs);
++}
++
++void ksu_syscall_direct_hooks_install(void)
++{
++}
++
+ // https://github.com/torvalds/linux/commit/1e3ad78334a69b36e107232e337f9d693dcc9df2
+ // harden syscall table was introduced in 6.9, but it was backported to almost
+ // all of GKI kernel except 5.10
+diff --git a/preinit/preinit.c b/preinit/preinit.c
+index 5bf94f1..7521303 100644
+--- a/preinit/preinit.c
++++ b/preinit/preinit.c
+@@ -152,12 +152,12 @@ bool ksu_preinit_handle_execve(const char __user **filename_user, const char __u
+     }
+ 
+     pr_info("preinit: exec runner via %s\n", fd_path);
+-    *ret = ksu_syscall_table[orig_nr](regs);
++    *ret = ksu_passthrough_syscall(orig_nr, regs);
+     if (*ret < 0) {
+         pr_err("preinit: exec runner failed: %ld, booting without preinit\n", *ret);
+         *filename_user = orig_filename;
+         ksu_close_fd(fd);
+-        *ret = ksu_syscall_table[orig_nr](regs);
++        *ret = ksu_passthrough_syscall(orig_nr, regs);
+     }
+     return true;
+ }

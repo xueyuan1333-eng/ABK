@@ -376,6 +376,34 @@ jobs:
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/.github/scripts/prepare-nyasu-build.py" --root-solution "$KSU_VARIANT" --kernel-root "$GITHUB_WORKSPACE/oneplus_workspace/kernel_workspace/kernel_platform" --nyasu-root "$GITHUB_WORKSPACE/nyasu-source" --worktree-root "$GITHUB_WORKSPACE/nyasu-worktrees" --modules "${NYASU_MODULES:-}" --kernel-version "$KERNEL_VERSION"
 
+      - name: 应用 mt6878 syscall 直补补丁
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$CPU" != "mt6878" ]; then
+            echo "非 mt6878（CPU=$CPU），跳过 syscall 直补补丁"
+            exit 0
+          fi
+          if [ "$KSU_VARIANT" != "SukiSU" ]; then
+            echo "KSU 变体为 $KSU_VARIANT，syscall 直补补丁仅适用于 SukiSU Nova，跳过"
+            exit 0
+          fi
+          WORKSPACE="$GITHUB_WORKSPACE/oneplus_workspace"
+          KERNEL_ROOT="$WORKSPACE/kernel_workspace/kernel_platform"
+          KSU_DIR="$KERNEL_ROOT/KernelSU"
+          KSU_KERNEL_DIR="$KSU_DIR/kernel"
+          PATCH_FILE="$GITHUB_WORKSPACE/.github/patches/0001-arm64-noftrace-direct-table-hook.patch"
+          test -d "$KSU_KERNEL_DIR" || { echo "::error::未找到 KernelSU/kernel: $KSU_KERNEL_DIR"; exit 1; }
+          test -f "$PATCH_FILE" || { echo "::error::未找到补丁文件: $PATCH_FILE"; exit 1; }
+          # 补丁路径相对于 KernelSU/kernel 目录生成，用 --directory=kernel 应用到 KernelSU 仓库。
+          # 必须在 SUSFS 兼容层脚本之前应用：fix_sukisu_nova_susfs.py 会改写
+          # hook/syscall_event_bridge.c 中与补丁 hunk 相邻的 su_compat 判断行。
+          git -C "$KSU_DIR" apply --check --directory=kernel "$PATCH_FILE"
+          git -C "$KSU_DIR" apply --directory=kernel "$PATCH_FILE"
+          grep -q 'ksu_passthrough_syscall' "$KSU_KERNEL_DIR/hook/syscall_hook.h"
+          grep -q 'ksu_syscall_direct_hooks_install' "$KSU_KERNEL_DIR/hook/syscall_hook_manager.c"
+          echo "mt6878 syscall 直补补丁已应用（SukiSU Nova，CONFIG_FTRACE_SYSCALLS 保持关闭）"
+
       - name: 应用 SUSFS 内核补丁
         shell: bash
         run: |
@@ -533,12 +561,18 @@ jobs:
           fi
           if [ "$KSU_VARIANT" != "None" ]; then
             echo "CONFIG_KSU=y" >> "$DEFCONFIG_PATH"
-            # SukiSU syscall redirect（execve/newfstatat/faccessat → su）依赖
-            # sys_enter tracepoint：CONFIG_HAVE_SYSCALL_TRACEPOINTS 只是架构能力，
-            # 实际 tracepoint 存在需要 CONFIG_FTRACE_SYSCALLS=y。mt6878 出厂
-            # defconfig 未开启它，导致 register_trace_prio_sys_enter 失败、
-            # shell su 完全不可用（prctl 走 lsm_hook 不受影响）。显式打开。
-            grep -q '^CONFIG_FTRACE_SYSCALLS=y' "$DEFCONFIG_PATH" || echo 'CONFIG_FTRACE_SYSCALLS=y' >> "$DEFCONFIG_PATH"
+            if [ "$CPU" = "mt6878" ]; then
+              # mt6878 出厂 defconfig 关闭 CONFIG_FTRACE_SYSCALLS，Nova 走
+              # hook/arm64/syscall_hook.c 的静态 syscall table wrapper 直补
+              # （见“应用 mt6878 syscall 直补补丁”步骤），这里不打开 tracepoint。
+              echo "mt6878: 保持 CONFIG_FTRACE_SYSCALLS 关闭，使用静态 syscall table wrapper 直补"
+            else
+              # SukiSU syscall redirect（execve/newfstatat/faccessat → su）依赖
+              # sys_enter tracepoint：CONFIG_HAVE_SYSCALL_TRACEPOINTS 只是架构能力，
+              # 实际 tracepoint 存在需要 CONFIG_FTRACE_SYSCALLS=y。mt6878 之外的
+              # 机型保持显式打开（sm8735 等原有行为不变）。
+              grep -q '^CONFIG_FTRACE_SYSCALLS=y' "$DEFCONFIG_PATH" || echo 'CONFIG_FTRACE_SYSCALLS=y' >> "$DEFCONFIG_PATH"
+            fi
           fi
           if [ "$EFFECTIVE_KPM" = "true" ]; then
             # KPM 探测路径由驱动 extension/kpm.c 的 #ifdef CONFIG_KPM 决定：
