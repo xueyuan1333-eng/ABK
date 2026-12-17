@@ -24,6 +24,11 @@ jobs:
           sudo mkdir -p "$GITHUB_WORKSPACE/.gradle" "$GITHUB_WORKSPACE/app/build"
           sudo chmod -R a+rwX "$GITHUB_WORKSPACE"
 
+      - name: Clear stale runner Docker Hub credentials
+        # The ubuntu-26.04 runner image ships an expired githubactions Docker
+        # Hub token; remove it so anonymous base-image pulls do not fail 401.
+        run: rm -f "$HOME/.docker/config.json"
+
       - name: Run JVM unit tests
         run: docker compose run --rm --build unit-tests
 

@@ -725,11 +725,15 @@ jobs:
           if [ "$EFFECTIVE_KPM" = "true" ]; then
             # Nova 驱动 (extension/kpm/bridge.h) 走 __arm64_sys_truncate 魔数桥，ABI=2；
             # 0.13.0 payload 还在 hook 老式 sukisu_kpm_* 符号（内核不存在）→ 全部 hook faild。
-            # 必须用 SukiSU-Nova fork main 的 payload（truncate 桥 + ABI=2），从源码编译 patch_linux。
+            # 必须用 SukiSU-Nova fork 的 payload（truncate 桥 + ABI=2），从源码编译 patch_linux。
+            # 指向 xueyuan1333-eng fork 的修复分支：修复 arm64 运行时映射/回栈缺陷
+            # （S1PIE permission index、paging_init 返回上下文、memblock_phys_free、PAC 重写边界）。
             sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu xxd
-            git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git kpm_src
+            KPM_REPO="https://github.com/xueyuan1333-eng/SukiSU_KernelPatch_patch.git"
+            KPM_BRANCH="fix/arm64-boot-pie-paging-init-restore"
+            git clone --depth=1 --branch "$KPM_BRANCH" "$KPM_REPO" kpm_src
             KPM_COMMIT="$(git -C kpm_src rev-parse HEAD)"
-            echo "KernelPatch 源码: SukiSU-Nova/SukiSU_KernelPatch_patch@$KPM_COMMIT"
+            echo "KernelPatch 源码: xueyuan1333-eng/SukiSU_KernelPatch_patch@${KPM_BRANCH}@$KPM_COMMIT"
 
             # 编译期协议对齐断言：驱动桥与 KernelPatch payload 必须同为 ABI=2 / 同一组魔数，
             # 否则直接失败，避免产物出现“驱动在、kpimg 壳”的空载荷内核。
